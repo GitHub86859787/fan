@@ -148,7 +148,6 @@ input,textarea,[contenteditable="true"]{user-select:text;-webkit-user-select:tex
 /* Tags inline */
 .tags-sec{margin:18px 0 8px}
 .tags-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-@keyframes voicePulse{0%,100%{opacity:.6}50%{opacity:1}}
 .tg{padding:6px 14px;border-radius:100px;font-size:11px;letter-spacing:.04em;
   border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);
   cursor:pointer;transition:all .35s,color 2s;position:relative;display:flex;align-items:center;gap:6px;
@@ -180,8 +179,6 @@ input,textarea,[contenteditable="true"]{user-select:text;-webkit-user-select:tex
 .btn:disabled:active{transform:none}
 .btn.inactive{opacity:.3;cursor:default}
 .btn.inactive:active{transform:none}
-.btn.inactive.voice-listening{opacity:.9;animation:voicePulse 1.3s ease-in-out infinite;cursor:pointer}
-.btn.inactive.voice-thinking{opacity:.75;animation:voicePulse .75s ease-in-out infinite;cursor:pointer}
 .btn-strong{background:rgba(255,255,255,.16)}
 
 .end-btn{display:block;width:100%;margin-top:12px;padding:12px;border-radius:14px;
@@ -897,6 +894,8 @@ input,textarea,[contenteditable="true"]{user-select:text;-webkit-user-select:tex
 .day-en-emoji{font-size:14px}
 .day-en-info{font-family:'Cormorant',serif;font-style:italic;
   font-size:9px;opacity:.5}
+.day-en-reason[data-en-ts]{cursor:pointer}
+.day-en-reason.empty{opacity:.35;font-size:11px;letter-spacing:.1em}
 .day-en-reason{font-family:'Noto Serif SC',serif;font-weight:300;
   font-size:8px;opacity:.4;margin-top:1px;font-style:normal}
 
@@ -4635,6 +4634,18 @@ function guaSelfTestYearSweep(year){
       }
     }
   }
+  // 2b. 月干必须符合五虎遁：寅月天干 = (年干×2+2)%10，之后逐月顺推——这是这次核对时
+  //     发现过错一位的地方，以后每次改 getGanzhi 都要过这一关
+  const STEMS=['甲','乙','丙','丁','戊','己','庚','辛','壬','癸'];
+  for(let d=0; d<daysInYear; d+=7){
+    const dt=new Date(year,0,1); dt.setDate(dt.getDate()+d);
+    const gz=getGanzhi(dt);
+    const yS=STEMS.indexOf(gz.year[0]);
+    const mB=order.indexOf(gz.month[1]);                 // 子0…亥11
+    const solarIdx=((mB-2)+12)%12+1;                     // 寅=1…丑=12
+    const expectStem=STEMS[((yS*2+1+solarIdx)%10+10)%10];
+    if(gz.month[0]!==expectStem)problems.push(`月干不符五虎遁：${dt.toISOString().slice(0,10)} 年柱${gz.year} 月柱${gz.month}，应为${expectStem}${gz.month[1]}`);
+  }
   // 3. 同一分钟内两次调用必须给出一样的卦（郑重感的核心保证）
   const t0=new Date(year,5,15,10,30,0).getTime();
   const t1=new Date(year,5,15,10,30,59).getTime();
@@ -4714,6 +4725,14 @@ function guaBackfill(){
     }
     // 普通记录没有卦的，按时间补一个
     if(!e.gua&&e.ts&&e.state!=='卜'){e.gua=guaAutoFromTs(e.ts);changed=true;}
+    // 月干曾经算错过一位（五虎遁少加了1，丙年申月记成了乙申）——记录里存的干支
+    // 字符串是当时烤进去的，按记录自己的时间重算一遍，把错的换成对的。
+    if(e.ts&&e.gzMonth!==undefined){
+      const gz=getGanzhi(new Date(e.ts));
+      if(e.gzMonth!==gz.month||e.gzYear!==gz.year||e.gzDay!==gz.day||e.gzHour!==gz.hour||e.ganzhi!==gz.full){
+        e.gzYear=gz.year;e.gzMonth=gz.month;e.gzDay=gz.day;e.gzHour=gz.hour;e.ganzhi=gz.full;changed=true;
+      }
+    }
     else if(e.gua){const inf=GUA_INFO[e.gua.name]||['✨',''];if(e.gua.icon!==inf[0]){e.gua.icon=inf[0];changed=true;}if(!e.gua.feel){e.gua.feel=inf[1];changed=true;}}
     if(e.gua&&!e.gua.nuclearName&&e.gua.lines){const hL=guaTriFromLines(e.gua.lines.slice(1,4)),hU=guaTriFromLines(e.gua.lines.slice(2,5));e.gua.nuclearName=GUA_NAMES[hU][hL];changed=true;}
     if(e.gua&&!e.gua.oppositeName&&e.gua.lines){
@@ -4781,9 +4800,12 @@ function getGanzhi(date){
   // solarMonth 1=寅 ... 11=子, 12=丑
   // Branch index: solarMonth=1→branch 2(寅), 2→3(卯), ... 11→0(子), 12→1(丑)
   const mBranch = (solarMonth + 1) % 12;
-  // 月干 = (年干 * 2 + 月支序号) % 10, where 月支序号 starts from 寅=1
-  // Standard formula: 月干 = (年干*2 + solarMonth) % 10, solarMonth from 1=寅
-  const mStem = ((yStem * 2 + solarMonth) % 10 + 10) % 10;
+  // 月干：五虎遁——"甲己之年丙作首，乙庚之岁戊为头，丙辛必定寻庚起，丁壬壬位顺行流，
+  // 戊癸何方发，甲寅之上好追求"。即寅月天干 = (年干×2 + 2) % 10（甲0→丙2、乙1→戊4、
+  // 丙2→庚6、丁3→壬8、戊4→甲0），之后每月顺推一位；solarMonth 从 1=寅 起，所以是
+  // 年干×2 + 1 + solarMonth。之前少加了 1，整年的月干都错了一位（丙年申月算成了乙申，
+  // 应为丙申；酉月算成丙酉，应为丁酉）。
+  const mStem = ((yStem * 2 + 1 + solarMonth) % 10 + 10) % 10;
   const monthPillar = GZ_STEMS[mStem] + GZ_BRANCHES[mBranch];
   
   // 日柱 (Day pillar) - based on Julian Day count
@@ -5022,6 +5044,17 @@ function guanInit(){
   }, 50);
 }
 // 上次滑到"卜"、写了问题或填了数、但没点"起卦"就走了——把那份草稿原样接回面板上
+// 失焦 / 切后台 / 关页面：立刻把缘由写盘（配合上面的边打边存）
+(function(){
+  const bind=()=>{
+    const inp=document.getElementById('gs1ReasonInput');
+    if(inp&&!inp._liveSaveBound){inp._liveSaveBound=true;inp.addEventListener('blur',guanPersistReasonLive);}
+  };
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',bind);else bind();
+  const flush=()=>{try{guanPersistReasonLive();}catch(e){}};
+  window.addEventListener('pagehide',flush);
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flush();});
+})();
 function guanResumeBuDraft(){
   const d=gs1BuDraft;
   if(!d||!d.ts)return;
@@ -5188,8 +5221,24 @@ function guanIsBuEntry(){
   return !!(e&&e.state==='卜');
 }
 // Show seal button when user types
+// 边打边存——不等"封存"、不等定时器。手机突然没电、App被系统杀掉，打到一半的字也在。
+// 每次按键后隔 300ms 存一次（连续打字时只在停顿处写盘，不会每个字都写一遍）；
+// 输入框失焦、页面被切到后台/关闭时立刻存一次，不留空档。
+let _guanReasonSaveTimer=null;
+function guanPersistReasonLive(){
+  if(_guanReasonSaveTimer){clearTimeout(_guanReasonSaveTimer);_guanReasonSaveTimer=null;}
+  const input=document.getElementById('gs1ReasonInput');
+  const entry=guanCurrentEntry();
+  if(!input||!entry)return;
+  const v=input.value.trim();
+  if((entry.reason||'')===v)return;
+  entry.reason=v;
+  if(entry===gs1BuDraft)guanSaveDraft();else sv('energyLog',energyLog);
+}
 function guanReasonOnInput(){
   guanAutoGrowReason();
+  if(_guanReasonSaveTimer)clearTimeout(_guanReasonSaveTimer);
+  _guanReasonSaveTimer=setTimeout(guanPersistReasonLive,300);
   const input=document.getElementById('gs1ReasonInput');
   const btn=document.getElementById('gs1SealBtn');
   const val=input.value.trim();
@@ -6510,186 +6559,19 @@ function saveTag(){
 // ================================================================
 // TIMER
 // ================================================================
-// ================================================================
-// 语音快速开始——说一句话，AI 判断这是要做什么事，自动匹配/新建标签、
-// 直接开始计时。不动原来标签按钮那套，两种方式并存，这个纯粹是多一个入口。
-// 用的是浏览器自带的语音识别（Web Speech API），不用额外接服务、不用另外
-// 收费；缺点是不同浏览器/系统支持程度不一样，Safari（也就是这个PWA主要跑的
-// 环境）上的表现不一定稳，实际好不好用需要你自己试。
-let voiceRecognitionInstance=null; // 复用的识别对象——只建一次，不再每次按住说话都new一个新的
-let voiceRecognitionActive=false;   // 当前是不是正在监听中（跟"实例存不存在"分开算，实例造好之后会一直留着）
-let voiceLatestTranscript='';
-// "开始"按钮外观跟着有没有选标签走——没选就是看起来"禁用"的暗淡样子，
-// 但故意不用原生 disabled 属性：disabled 会让大多数浏览器彻底屏蔽掉这个
-// 元素的触摸事件，长按就没法在它上面生效了。改用一个视觉上一样暗淡的
-// class，按钮本身仍然能接收按住/松开的事件。
+// "开始"按钮外观跟着有没有选标签走——没选就是看起来"禁用"的暗淡样子。
 function syncStartBtnState(){
   const btn=document.getElementById('startBtn');
   if(btn)btn.classList.toggle('inactive',selTagIds.length===0);
 }
-// 没选标签时，这个按钮本来就是"没用"的暗淡状态——正好废物利用：按住就是
-// 在录音，松开就是录完处理，不用再另外做一个麦克风图标占地方。
-// 选了标签之后，按住不做任何事，正常点击照旧是开始计时。
-function setupStartBtnVoice(){
+// "开始"按钮：选了标签才有反应，没选标签点了不做任何事
+function setupStartBtn(){
   const btn=document.getElementById('startBtn');
   if(!btn)return;
-  const onPressStart=()=>{
-    if(!btn.classList.contains('inactive'))return; // 已经选了标签，交给下面的click走正常开始计时
-    voiceStartListening();
-  };
-  const onPressEnd=()=>{
-    if(voiceRecognitionActive)voiceStopListening();
-  };
-  btn.addEventListener('touchstart',onPressStart,{passive:true});
-  btn.addEventListener('touchend',onPressEnd);
-  btn.addEventListener('touchcancel',onPressEnd);
-  btn.addEventListener('mousedown',onPressStart);
-  btn.addEventListener('mouseup',onPressEnd);
-  btn.addEventListener('mouseleave',onPressEnd);
   btn.addEventListener('click',()=>{
-    if(btn.classList.contains('inactive'))return; // 没选标签，点了也不做任何事，只有按住录音有反应
+    if(btn.classList.contains('inactive'))return;
     startTimer();
   });
-}
-// 造一次识别对象、往后一直复用——事件处理器（onresult/onerror/onend）也只在
-// 造对象这一刻挂一次，不会每次说话都重新挂。
-function voiceGetOrCreateRecognition(){
-  if(voiceRecognitionInstance)return voiceRecognitionInstance;
-  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-  if(!SR)return null;
-  const rec=new SR();
-  rec.lang='zh-CN';
-  rec.interimResults=true;
-  // 改成"按住说话，松手就处理"——不再依赖浏览器自己判断"你是不是说完了、
-  // 停顿够长了没"，那段静音判定本身就会拖出一截延迟。continuous:true 让它
-  // 一直听着不自动掐断，真正"说完了"这个信号交给你自己松手来发出，松开的
-  // 瞬间就立刻拿当前识别到的文字去处理，不用再等它自己反应过来。
-  rec.continuous=true;
-  rec.maxAlternatives=1;
-  rec.onresult=(e)=>{
-    let combined='';
-    for(let i=0;i<e.results.length;i++)combined+=e.results[i][0].transcript;
-    voiceLatestTranscript=combined;
-  };
-  rec.onerror=(e)=>{
-    voiceRecognitionActive=false;
-    const btn=document.getElementById('startBtn');
-    if(btn)btn.classList.remove('voice-listening');
-    if(e.error==='no-speech')toast('没听到声音，再试一次');
-    else if(e.error==='not-allowed'||e.error==='service-not-allowed')toast('没有麦克风权限，去系统设置里开一下');
-    else if(e.error!=='aborted')toast('识别失败，再试一次'); // aborted是我们自己主动stop触发的，不算错误
-  };
-  rec.onend=()=>{
-    voiceRecognitionActive=false;
-    if(voiceStopPending){voiceStopPending=false;voiceFinishAndProcess();}
-  };
-  voiceRecognitionInstance=rec;
-  return rec;
-}
-function voiceStartListening(){
-  const rec=voiceGetOrCreateRecognition();
-  const btn=document.getElementById('startBtn');
-  if(!rec){
-    toast('这台设备/浏览器不支持语音识别');
-    return;
-  }
-  if(voiceRecognitionActive)return; // 已经在听了，别重复触发
-  if(!aiApiKey){openAiKeySettings();return;}
-  voiceLatestTranscript='';
-  btn.classList.add('voice-listening');
-  try{
-    rec.start();
-    voiceRecognitionActive=true;
-  }catch(err){
-    btn.classList.remove('voice-listening');
-    toast('没能呼出语音识别，再试一次');
-  }
-}
-// 松开手指——不能松手那一刻就立刻去读识别结果，最后一段话的文字很可能还在
-// 异步路上没送到；调用stop()之后要等引擎真正确认"结束了"（onend触发），该给
-// 的结果这时候才算都给完了，再去读文字才靠得住。留一个短暂的兜底超时，防止
-// 个别浏览器onend不按时触发导致卡住不处理。
-let voiceStopPending=false;
-function voiceStopListening(){
-  const btn=document.getElementById('startBtn');
-  btn.classList.remove('voice-listening');
-  if(!voiceRecognitionActive){voiceFinishAndProcess();return;}
-  voiceStopPending=true;
-  try{voiceRecognitionInstance.stop();}catch(e){voiceStopPending=false;voiceRecognitionActive=false;voiceFinishAndProcess();}
-  setTimeout(()=>{if(voiceStopPending){voiceStopPending=false;voiceRecognitionActive=false;voiceFinishAndProcess();}},800);
-}
-function voiceFinishAndProcess(){
-  const text=voiceLatestTranscript.trim();
-  if(text)voiceProcessTranscript(text);
-  else toast('没录上，再说一次'); // 真正"没录上"的情况——才需要给文字提示
-}
-async function voiceProcessTranscript(text){
-  const btn=document.getElementById('startBtn');
-  btn.classList.remove('voice-listening');
-  // 本地快速匹配——如果说的话里直接包含某个已有标签的完整名字，就不用等AI
-  // 跑一轮网络请求了，直接本地判定匹配、立刻开始。日常大部分时候都是在做
-  // "已经建过标签的熟悉的事"，这条路径会明显更快；只有这里没匹配上，才退回去
-  // 慢一点但更聪明的AI判断（比如需要提炼、需要判断新标签名字这种情况）。
-  const localMatch=tags.find(t=>text.includes(t.name));
-  if(localMatch){
-    voiceCommitTag(localMatch);
-    return;
-  }
-  btn.classList.add('voice-thinking');
-  try{
-    const sysPrompt=`用户对着计时App说了一句话，想开始给某件事计时（也可能是在已经计时的情况下，想再加一件事一起做）。
-从这句话里提炼出这件事的标签名字：去掉"现在""正在""开始""准备""了"这类不影响活动本身的语气词/时态词，但必须保留描述这个动作的关键词——如果动词本身就是这件事名字的一部分，绝对不能删掉它，删了会变成一个东西的名字而不是一件事。
-比如"我现在开始做脱毛功课了"，"做...功课"是套话可以去掉，"脱毛"本身已经是完整的活动名字，提炼成"脱毛"；
-但"准备打美白针"不能提炼成"美白针"（那是一个东西/项目的名字，不是一件事），要保留动词，提炼成"打美白针"或者"注射美白针"这种"动词+对象"的完整说法。
-简单说：判断标准不是"越短越好"，是"提炼完之后，这个词自己读出来，是不是一个说得通的、正在做的事"。
-
-然后在下面这份她已有的标签列表里找最匹配的一个；如果没有任何一个真正匹配这件事，就把提炼出来的这个名字（2-8个字）当成建议的新标签名字。
-
-她已有的标签：${tags.map(t=>t.name).join('、')||'（还没有标签）'}
-
-她说的话："${text}"
-
-只返回 JSON，不要有其他文字：{"matchedTagName":"已有标签里完全匹配的那个名字，没有就是null","newTagName":"如果没匹配到，建议的新标签名字；如果匹配到了就是null"}`;
-    const result=await callClaudeJSON(sysPrompt,'请判断。');
-    if(!result)throw new Error('没听懂，再说一次');
-    let tag=null;
-    if(result.matchedTagName)tag=tags.find(t=>t.name===result.matchedTagName);
-    if(!tag&&result.newTagName){
-      // 按你的选择：不用确认，直接自动新建这个标签
-      tag={id:'t'+Date.now(),name:result.newTagName,color:COLORS[Math.floor(Math.random()*COLORS.length)]};
-      tags.push(tag);
-      sv('tags',tags);
-    }
-    if(!tag)throw new Error('没听懂要做什么，再说一次');
-    voiceCommitTag(tag);
-    btn.classList.remove('voice-thinking');
-  }catch(err){
-    btn.classList.remove('voice-thinking');
-    toast(err.message||'没听清，再说一次');
-  }
-}
-// 拿到确定要用的标签之后，接下来该"开始计时"还是"并进当前这段计时"——
-// 本地快速匹配、AI判断这两条路径最终都会走到这一步，共用同一份逻辑。
-function voiceCommitTag(tag){
-  if(tState==='running'){
-    // 已经在计时了——当成"同时"功能一样，把这件事并进当前这段计时里，
-    // 复用跟点标签一样的分段逻辑（先把到现在为止这一段存成一条记录）。
-    if(!selTagIds.includes(tag.id)){
-      splitTimerSegment();
-      selTagIds.push(tag.id);
-      const selTags=selTagIds.map(id=>tags.find(x=>x.id===id)).filter(Boolean);
-      document.getElementById('tTag').textContent=selTags.length>1
-        ?selTags.map(x=>x.name).join('、')+'（同时进行）':selTags[0].name;
-      const now=new Date();
-      document.getElementById('tMeta').textContent=pad(now.getHours())+':'+pad(now.getMinutes())+' 开始';
-      saveTimerState();
-    }
-  }else{
-    selTagIds=[tag.id];
-    startTimer();
-  }
-  renderTags();
-  syncStartBtnState();
 }
 // 首页这块区域到底该显示什么——统一由这一个函数说了算，不用每处自己判断：
 //  - 标签计时器在跑：显示大表盘（tRun）；这时如果待办计时也在跑（少见的同时
@@ -9024,9 +8906,10 @@ function showDayD(dk){
     const stateLine=en.state==='卜'
       ? (guaChip||`${escapeHtml(en.state)}${icon?' '+icon:''}`)
       : `${escapeHtml(en.state||'')}${icon?' '+icon:''}${guaChip?' · '+guaChip:''}`;
+    // 缘由这一行可以点开改——写过的能补、没写的能加，改的是这条记录本身，不会另开一条
     html+=`<div class="day-en-card" style="padding-left:4px">
       <div style="flex:1"><div class="day-en-info"><em>${tm} · ${stateLine}</em></div>
-      ${en.reason?`<div class="day-en-reason">${escapeHtml(en.reason)}</div>`:''}</div></div>`;
+      <div class="day-en-reason${en.reason?'':' empty'}" data-en-ts="${en.ts}" title="点一下修改">${en.reason?escapeHtml(en.reason):'＋ 补一句'}</div></div></div>`;
   });
   // 5. Actions
   if(recs.length)html+=`<div class="export-row" style="margin-top:12px">
@@ -9038,6 +8921,26 @@ function showDayD(dk){
     <button class="export-btn" onclick="openMarkModal('${dk}')" style="opacity:.6">+ Emoji</button></div>`;
   dd.innerHTML=html;dd.classList.add('show');setTimeout(()=>applyUITheme(),50);
   dd.querySelectorAll('.guan-gua-chip[data-gua-ts]').forEach(ch=>{ch.onclick=(e)=>{e.stopPropagation();guaOpenReveal(+ch.dataset.guaTs);};});
+  dd.querySelectorAll('.day-en-reason[data-en-ts]').forEach(el=>{el.onclick=(e)=>{e.stopPropagation();guanEditPastReason(+el.dataset.enTs,el,dk);};});
+}
+// 在日历里直接改某一条情绪记录的缘由：原地变成输入框，失焦/回车就存，边打边存
+function guanEditPastReason(ts,el,dk){
+  const entry=(energyLog||[]).find(e=>e.ts===ts);
+  if(!entry||el.querySelector('textarea'))return;
+  const ta=document.createElement('textarea');
+  ta.className='gs1-reason-input show';
+  ta.style.marginTop='4px';
+  ta.value=entry.reason||'';
+  ta.rows=2;
+  let saveT=null;
+  const persist=()=>{const v=ta.value.trim();if((entry.reason||'')!==v){entry.reason=v;sv('energyLog',energyLog);}};
+  ta.addEventListener('input',()=>{if(saveT)clearTimeout(saveT);saveT=setTimeout(persist,300);ta.style.height='auto';ta.style.height=ta.scrollHeight+'px';});
+  let done=false;
+  const finish=()=>{if(done)return;done=true;if(saveT)clearTimeout(saveT);persist();showDayD(dk);};
+  ta.addEventListener('blur',finish);
+  ta.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();ta.blur();}if(e.key==='Escape'){ta.value=entry.reason||'';ta.blur();}});
+  el.innerHTML='';el.appendChild(ta);
+  setTimeout(()=>{ta.focus();ta.style.height='auto';ta.style.height=ta.scrollHeight+'px';},30);
 }
 
 // ================================================================
@@ -13093,7 +12996,7 @@ function init(){
   recoverTimer();
   recoverPomo();
   habitReminderSetup();
-  setupStartBtnVoice();
+  setupStartBtn();
   syncStartBtnState();
   guanApplyDivinationModeUI();
   // When iOS returns from background, immediately sync timers
