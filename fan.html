@@ -5803,7 +5803,7 @@ async function callClaudeText(systemPrompt,userPrompt,_retrying){
     resp=await fetch('https://api.anthropic.com/v1/messages',{
       method:'POST',
       headers:{'content-type':'application/json','x-api-key':aiApiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-      body:JSON.stringify({model:'claude-sonnet-4-5',max_tokens:2048,system:systemPrompt,messages:[{role:'user',content:userPrompt}]})
+      body:JSON.stringify({model:FAN_AI_MODEL,max_tokens:2048,system:systemPrompt,messages:[{role:'user',content:userPrompt}]})
     });
   }catch(err){
     if(!_retrying)return callClaudeText(systemPrompt,userPrompt,true);
@@ -7224,7 +7224,7 @@ function expDayTXT(dk){
   const recs=allDays[dk]||[];
   const evs=getEventsForDate(dk);
   const enLogs=(typeof energyLog!=='undefined'?energyLog:[]).filter(e=>dkOf(e.ts)===dk);
-  if(!recs.length&&!evs.length&&!enLogs.length)return;
+  if(!recs.length&&!evs.length&&!enLogs.length&&!journalForDay(dk).length)return;
   let txt=`梵 · ${dk}\n${'─'.repeat(28)}\n\n`;let tot=0;
   recs.forEach(r=>{const s=new Date(r.start),e=new Date(r.end);
     txt+=`${pad(s.getHours())}:${pad(s.getMinutes())}—${pad(e.getHours())}:${pad(e.getMinutes())} ${tagLabelFor(r)} (${fmtD(r.duration)})\n`;tot+=r.duration;});
@@ -7251,12 +7251,17 @@ function expDayTXT(dk){
       txt+='\n';
     });
   }
+  const jl=journalForDay(dk);
+  if(jl.length){
+    txt+=`\n${'─'.repeat(28)}\n痕迹:\n`;
+    jl.forEach(e=>{const d=new Date(e.ts);txt+=`${pad(d.getHours())}:${pad(d.getMinutes())} ${journalLine(e)}\n`;});
+  }
   download(txt,`梵_${dk}.txt`,'text/plain');
 }
 function expDayCSV(dk){
   const recs=allDays[dk]||[];
   const enLogs=(typeof energyLog!=='undefined'?energyLog:[]).filter(e=>dkOf(e.ts)===dk);
-  if(!recs.length&&!enLogs.length)return;
+  if(!recs.length&&!enLogs.length&&!journalForDay(dk).length)return;
   let csv='date,type,time,detail\n';
   const esc=(s)=>`"${String(s||'').replace(/"/g,'""').replace(/\n/g,' / ')}"`;
   recs.forEach(r=>{const s=new Date(r.start),e=new Date(r.end);
@@ -7266,6 +7271,7 @@ function expDayCSV(dk){
     const detail=(en.state||'')+(en.gua?' · '+guaLabel(en.gua):'')+(en.reason?' · 缘由：'+en.reason:'')+(en.gua&&en.gua.reading?' · 解读：'+en.gua.reading:'');
     csv+=`${dk},energy,${pad(d.getHours())}:${pad(d.getMinutes())},${esc(detail)}\n`;
   });
+  journalForDay(dk).forEach(e=>{const d=new Date(e.ts);csv+=`${dk},journal,${pad(d.getHours())}:${pad(d.getMinutes())},${esc(journalLine(e))}\n`;});
   download(csv,`梵_${dk}.csv`,'text/csv');
 }
 function exportAllCSV(){
@@ -7404,6 +7410,7 @@ function exportAllJSON(rangeStart,rangeEnd){
     }
   });
   (calMarks||[]).forEach(m=>{if(inRange(m.date))allDates.add(m.date)});
+  (journal||[]).forEach(e=>{const dk=dkOf(e.ts);if(inRange(dk))allDates.add(dk)});
   Object.keys(sleepWake||{}).forEach(dk=>{
     const sw=sleepWake[dk];
     if((sw.wake||sw.sleep)&&inRange(dk))allDates.add(dk);
@@ -7438,8 +7445,10 @@ function exportAllJSON(rangeStart,rangeEnd){
     
     const swData=(sleepWake||{})[dk]||{};
     const hasSW=!!(swData.wake||swData.sleep);
+    // 痕迹：添加/删除/改写/撤销。完成的待办与灵感已经在上面「完成」里出现，这里不重复
+    const dayJournal=journalForDay(dk).filter(e=>!(e.action==='done'&&(e.kind==='todo'||e.kind==='insp')));
     const hasData=recs.length||dayEnergy.length||dayThoughts.length||
-      dayEvents.length||dayMarks.length||dayCompleted.length||hasSW;
+      dayEvents.length||dayMarks.length||dayCompleted.length||hasSW||dayJournal.length;
     
     if(!hasData){blankDays.push(dk);return}
     
@@ -7549,6 +7558,12 @@ function exportAllJSON(rangeStart,rangeEnd){
         ts:t.doneAt||t.createdAt,
         text:`${pad(d.getHours())}:${pad(d.getMinutes())} ${icon}${t.text||t.content||''}${createdTag}${subsTag}`
       });
+    });
+    
+    // 痕迹
+    dayJournal.forEach(e=>{
+      const d=new Date(e.ts);
+      timeline.push({ts:e.ts,text:`${pad(d.getHours())}:${pad(d.getMinutes())} ${journalLine(e)}`});
     });
     
     // Sort by timestamp
@@ -8800,7 +8815,8 @@ function renderCal(){
     const isT=k===tk,hasRecs=allDays[k]&&allDays[k].length>0;
     const hasEnergy=(energyLog||[]).some(e=>dkOf(e.ts)===k);
     const hasSW=sleepWake[k]&&(sleepWake[k].wake||sleepWake[k].sleep);
-    const has=hasRecs||hasEnergy||hasSW;
+    const hasJournal=(journal||[]).some(e=>dkOf(e.ts)===k);
+    const has=hasRecs||hasEnergy||hasSW||hasJournal;
     const evs=getEventsForDate(k);
     const marks=getMarksForDate(k);
     const hasEv=evs.length>0;
@@ -8839,7 +8855,7 @@ function showDayD(dk){
   });
   const swData=(sleepWake||{})[dk]||{};
   const hasSW=swData.wake||swData.sleep;
-  if(!recs.length&&!evs.length&&!enLogs.length&&!marks.length&&!hasSW)return;
+  if(!recs.length&&!evs.length&&!enLogs.length&&!marks.length&&!hasSW&&!journalForDay(dk).length)return;
   const dd=document.getElementById('dayD'),ds=dk.replace(/(\d{4})-(\d{2})-(\d{2})/,'$1年$2月$3日');
   let tot=0,html=`<h3>${ds}</h3>`;
   // 0. Sleep/Wake
@@ -8911,6 +8927,16 @@ function showDayD(dk){
       <div style="flex:1"><div class="day-en-info"><em>${tm} · ${stateLine}</em></div>
       <div class="day-en-reason${en.reason?'':' empty'}" data-en-ts="${en.ts}" title="点一下修改">${en.reason?escapeHtml(en.reason):'＋ 补一句'}</div></div></div>`;
   });
+  // 4.5 痕迹 — what was added / deleted / rewritten that day (collapsed by default)
+  const dayJ=(typeof journalForDay==='function')?journalForDay(dk):[];
+  if(dayJ.length){
+    html+=`<details class="day-journal" style="margin-top:12px"><summary style="font-size:10px;letter-spacing:.12em;opacity:.55;cursor:pointer;list-style:none;text-align:center">痕迹 · ${dayJ.length}</summary>`;
+    dayJ.forEach(e=>{
+      const d=new Date(e.ts);
+      html+=`<div style="font-size:11px;line-height:1.6;opacity:.75;padding:2px 4px;word-break:break-all"><em style="opacity:.6;margin-right:6px">${pad(d.getHours())}:${pad(d.getMinutes())}</em>${escapeHtml(journalLine(e))}</div>`;
+    });
+    html+=`</details>`;
+  }
   // 5. Actions
   if(recs.length)html+=`<div class="export-row" style="margin-top:12px">
     <button class="export-btn" onclick="showSum(allDays['${dk}'],'${dk}')">查看这天</button>
@@ -9585,7 +9611,14 @@ function clearAiKey(){
 // Throws with a friendly message on any failure (no key, network, bad response).
 // 把网络/接口层面的报错，翻译成中文、贴合这个 app 语气的提示——用户不需要看到
 // Anthropic 接口原始的英文错误文本，那些留在 console 里给排查用就够了。
+// 用的模型统一放在这一个地方。旧模型到期下线后接口会直接报错，到时候只改这一行。
+// claude-sonnet-4-5 已于 2026-11-30 下线，换成官方推荐的替代 claude-sonnet-5-5。
+const FAN_AI_MODEL='claude-sonnet-5-5';
 function friendlyAiErrorMessage(status,rawMsg){
+  if(status===404||/model/i.test(rawMsg||'')&&/not.?found|retired|deprecat|does not exist/i.test(rawMsg||'')){
+    console.warn('Fan AI model error:',status,rawMsg);
+    return '用的模型已经下线了，需要更新 app 里的模型名';
+  }
   if(status===401||status===403)return '这把钥匙好像不太对——去"AI 设置"里再看看';
   if(status===429)return '问得有点急了，歇一口气再问';
   if(status===529||status===503)return '此刻它有点满，稍候再来';
@@ -9607,7 +9640,7 @@ async function callClaudeJSON(systemPrompt,userPrompt,_retrying,maxTokens){
         'anthropic-dangerous-direct-browser-access':'true'
       },
       body:JSON.stringify({
-        model:'claude-sonnet-4-5',
+        model:FAN_AI_MODEL,
         max_tokens:maxTokens||2048,
         system:systemPrompt,
         messages:[{role:'user',content:userPrompt}]
@@ -9996,11 +10029,62 @@ function todoDeleteCategory(catId){
   renderMemoList('todo');
 }
 
+// ================================================================
+// 痕迹 —— 每一次添加、删除、完成、撤销、改字都留一条，只追加、不改写。
+// 条目本身可以被删掉，但"它曾经存在过、什么时候来的、什么时候走的、走的时候
+// 做没做完"这些事实留在这里。这个 app 要看的是人，不只是清单，所以删掉的
+// 东西比留下的东西有时候更说明问题。
+// ================================================================
+let journal=ld('journal',[]);
+const JOURNAL_KIND_LABEL={todo:'待办',sub:'细目',insp:'灵感',shopping:'物品',ingredient:'食材',collection:'收藏',habit:'习惯'};
+const JOURNAL_ACTION_LABEL={add:'添加',del:'删除',done:'完成',undone:'撤销完成',edit:'改写'};
+function fanJournal(kind,action,text,extra){
+  const e={ts:Date.now(),kind,action,text:String(text||'').slice(0,200)};
+  if(extra)Object.assign(e,extra);
+  journal.push(e);
+  if(journal.length>8000)journal=journal.slice(-8000);
+  sv('journal',journal);
+}
+// 删一条的时候顺便算一下：它在清单里待了多久、走的时候是做完了还是没做
+function fanJournalDelete(kind,item){
+  if(!item)return;
+  const text=item.text||item.content||item.name||'';
+  const ageMs=item.createdAt?Date.now()-item.createdAt:null;
+  fanJournal(kind,'del',text,{
+    wasDone:!!item.done,
+    ageDays:ageMs!=null?Math.round(ageMs/864e5*10)/10:null,
+    createdAt:item.createdAt||null
+  });
+}
+function journalForDay(dk){
+  return (journal||[]).filter(e=>dkOf(e.ts)===dk).sort((a,b)=>a.ts-b.ts);
+}
+// One-line human description of a journal entry, e.g. 「✕ 删掉待办「买菜」（放了3天，没做完）」
+function journalLine(e){
+  const kind=JOURNAL_KIND_LABEL[e.kind]||e.kind;
+  const t='「'+(e.text||'')+'」';
+  const sub=e.parent?'（属于「'+e.parent+'」）':'';
+  switch(e.action){
+    case 'add':return '＋ 添加'+kind+t+sub+(e.tags&&e.tags.length?' #'+e.tags.join(' #'):'');
+    case 'del':{
+      let why='';
+      if(e.kind==='habit')why='（坚持了'+(e.ageDays!=null?e.ageDays+'天':'')+(e.checkins!=null?'，打卡'+e.checkins+'次':'')+'）';
+      else if(e.ageDays!=null)why='（放了'+(e.ageDays<1?'不到一天':e.ageDays+'天')+'，'+(e.wasDone?'已做完':'没做完')+'）';
+      else if(e.wasDone!=null)why=e.wasDone?'（已做完）':'（没做完）';
+      return '✕ 删掉'+kind+t+sub+why;
+    }
+    case 'done':return '✓ 完成'+kind+t+sub+(e.ageDays!=null&&e.ageDays>=1?'（用了'+e.ageDays+'天）':'');
+    case 'undone':return '↺ 撤销完成'+kind+t+sub;
+    case 'edit':return '✎ 改写'+kind+(e.from?'「'+e.from+'」→':'')+t;
+    default:return (JOURNAL_ACTION_LABEL[e.action]||e.action)+kind+t;
+  }
+}
 function todoAdd(){
   const inp=document.getElementById('todoInp');
   const text=inp.value.trim();if(!text)return;
   const pri=(todoCurrent==='_history')?'normal':todoCurrent;
   memos.todo.unshift({id:'m'+Date.now(),text,done:false,createdAt:Date.now(),priority:pri});
+  fanJournal('todo','add',text);
   playMemoAdd();
   sv('memos',memos);
   inp.value='';
@@ -10560,6 +10644,7 @@ function shopSmartAdd(){
   if(shopSub==='collection'){
     const t=text.trim();if(!t)return;
     memos.collection.unshift({id:'c'+Date.now(),text:t,type:collSelType||null,region:collSelRegion||null,createdAt:Date.now()});
+    fanJournal('collection','add',t);
     playMemoAdd();sv('memos',memos);inp.value='';renderShopList();return;
   }
   if(/[,，;；、\n\r]/.test(text)){
@@ -10569,10 +10654,12 @@ function shopSmartAdd(){
     const now=Date.now();
     parts.reverse().forEach((p,i)=>{
       memos[shopSub].unshift({id:(shopSub==='shopping'?'s':'i')+(now+i),text:p,done:false,createdAt:now+i});
+      fanJournal(shopSub,'add',p);
     });
   }else{
     const t=text.trim();if(!t)return;
     memos[shopSub].unshift({id:(shopSub==='shopping'?'s':'i')+Date.now(),text:t,done:false,createdAt:Date.now()});
+    fanJournal(shopSub,'add',t);
   }
   playMemoAdd();
   sv('memos',memos);inp.value='';
@@ -10593,6 +10680,7 @@ function memoToggle(type,id){
   if(!item)return;
   item.done=!item.done;
   if(item.done){item.doneAt=Date.now();playMemoDone();}else delete item.doneAt;
+  fanJournal(type,item.done?'done':'undone',item.text,item.done&&item.createdAt?{ageDays:Math.round((Date.now()-item.createdAt)/864e5*10)/10}:null);
   // If parent todo has subs, manually completing marks all subs done; un-completing clears them
   if(type==='todo'&&item.subs&&item.subs.length){
     item.subs.forEach(s=>{s.done=item.done;});
@@ -10623,6 +10711,7 @@ function memoToggle(type,id){
   }
 }
 function memoDel(type,id){
+  fanJournalDelete(type,(memos[type]||[]).find(i=>i.id===id));
   memos[type]=memos[type].filter(i=>i.id!==id);
   sv('memos',memos);
   if(type==='shopping'||type==='ingredient'||type==='collection')renderShopList();
@@ -10643,7 +10732,7 @@ function memoStartEdit(type,id){
   ta.setSelectionRange(ta.value.length,ta.value.length);
   const finish=()=>{
     const nv=ta.value.trim();
-    if(nv&&nv!==cur){item.text=nv;sv('memos',memos);}
+    if(nv&&nv!==cur){item.text=nv;sv('memos',memos);fanJournal(type,'edit',nv,{from:cur});}
     if(type==='shopping'||type==='ingredient'||type==='collection')renderShopList();
     else renderMemoList(type);
   };
@@ -10994,6 +11083,7 @@ function todoSubAddStart(itemId){
   let committed=false;
   const commit=(v)=>{
     item.subs.push({id:'st'+Date.now()+'_'+Math.random().toString(36).slice(2,7),text:v,done:false,createdAt:Date.now()});
+    fanJournal('sub','add',v,{parent:item.text});
     if(item.done){item.done=false;delete item.doneAt;}
     playSubAdd();
     sv('memos',memos);
@@ -11034,6 +11124,8 @@ function todoSubToggle(itemId,subId){
 function todoSubDel(itemId,subId){
   const item=memos.todo.find(i=>i.id===itemId);
   if(!item||!item.subs)return;
+  const _delSub=item.subs.find(s=>s.id===subId);
+  if(_delSub)fanJournal('sub','del',_delSub.text,{parent:item.text,wasDone:!!_delSub.done,ageDays:_delSub.createdAt?Math.round((Date.now()-_delSub.createdAt)/864e5*10)/10:null});
   item.subs=item.subs.filter(s=>s.id!==subId);
   // Re-check auto-complete
   const allDone=item.subs.length>0&&item.subs.every(s=>s.done);
@@ -11573,6 +11665,7 @@ function hcSave(){
   }
   if(habitDraft.freq==='monthly')h.monthday=habitDraft.monthday;
   habits.push(h);
+  fanJournal('habit','add',h.name,{freq:h.freq});
   sv('habits',habits);
   closeHabitCreate();
   renderHabits();
@@ -11637,6 +11730,7 @@ function hcSaveEdit(){
   const h=habits.find(x=>x.id===habitEditId);if(!h)return;
   const name=(document.getElementById('hcName').value||'').trim();
   if(!name){document.getElementById('hcName').focus();return;}
+  if(h.name!==name)fanJournal('habit','edit',name,{from:h.name});
   h.name=name;
   h.emoji=habitDraft.emoji||'';
   h.freq=habitDraft.freq;
@@ -12281,6 +12375,7 @@ function habitDelFromDetail(){
   box.appendChild(confirmEl);
 }
 function habitConfirmDelete(){
+  (function(){const h=habits.find(x=>x.id===habitDetailId);if(h)fanJournal('habit','del',h.name,{createdAt:h.createdAt||null,ageDays:h.createdAt?Math.round((Date.now()-h.createdAt)/864e5*10)/10:null,checkins:Object.keys(h.log||{}).length});})();
   habits=habits.filter(x=>x.id!==habitDetailId);
   sv('habits',habits);
   closeHabitDetail();
@@ -12416,6 +12511,7 @@ function inspAdd(){
     tags:[...inspAddTags],
     createdAt:Date.now()
   });
+  fanJournal('insp','add',text,{tags:[...inspAddTags]});
   sv('inspirations',inspirations);
   playMemoAdd();
   // Reset
@@ -12437,6 +12533,7 @@ function inspChangeState(id,direction){
   renderInsp();
 }
 function inspDel(id){
+  fanJournalDelete('insp',inspirations.find(i=>i.id===id));
   inspirations=inspirations.filter(i=>i.id!==id);
   sv('inspirations',inspirations);
   renderInsp();
@@ -12446,6 +12543,7 @@ function inspToggleDone(id){
   if(!item)return;
   item.done=!item.done;
   if(item.done){item.doneAt=Date.now();playMemoDone();} else delete item.doneAt;
+  fanJournal('insp',item.done?'done':'undone',item.content);
   sv('inspirations',inspirations);
   // Visual feedback first — show check + strikethrough immediately
   const card=document.querySelector(`[data-iid="${id}"]`);
