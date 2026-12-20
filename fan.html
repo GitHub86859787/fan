@@ -5748,6 +5748,8 @@ function guaOpenReveal(ts){
   };
 
   setTimeout(()=>{
+    // 以前存下的解读如果停在半句（结尾不是句号这类收尾的标点），是当时被截断的——不拿出来显示，重新解一次
+    if(g.reading&&!/[。！？!?」』”…）)]\s*$/.test(g.reading)){g.reading=null;}
     if(g.reading){show(g.reading);return;}
     if(!aiApiKey){readingEl.innerHTML='<span class="gua-reading-hint">设置 AI 后可看解读</span>';return;}
     readingEl.innerHTML='<span class="gua-reading-hint">解读中…</span>';
@@ -5798,25 +5800,41 @@ async function guaFetchReading(entry){
 // 用在"要一段话"而不是"要一个结构"的地方（比如卦的解读）。
 async function callClaudeText(systemPrompt,userPrompt,_retrying){
   if(!aiApiKey)throw new Error('还没有放进那把钥匙——去"AI 设置"里粘贴一下');
-  let resp;
-  try{
-    resp=await fetch('https://api.anthropic.com/v1/messages',{
-      method:'POST',
-      headers:{'content-type':'application/json','x-api-key':aiApiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-      body:JSON.stringify({model:FAN_AI_MODEL,max_tokens:2048,system:systemPrompt,messages:[{role:'user',content:userPrompt}]})
-    });
-  }catch(err){
-    if(!_retrying)return callClaudeText(systemPrompt,userPrompt,true);
-    throw new Error('此刻网络不太通畅，稍后再试');
+  // 解读写长了会撞到 max_tokens 上限，接口就把话停在半句（stop_reason 为 max_tokens）。
+  // 以前只要一次、上限 2048，长一点的解读就只剩前一半。现在上限放宽，
+  // 真撞到了也自动让它从断的地方接着写，最多接两次，拼成完整的一段。
+  const ask=async(messages,retrying)=>{
+    let resp;
+    try{
+      resp=await fetch('https://api.anthropic.com/v1/messages',{
+        method:'POST',
+        headers:{'content-type':'application/json','x-api-key':aiApiKey,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+        body:JSON.stringify({model:FAN_AI_MODEL,max_tokens:8000,system:systemPrompt,messages})
+      });
+    }catch(err){
+      if(!retrying)return ask(messages,true);
+      throw new Error('此刻网络不太通畅，稍后再试');
+    }
+    if(!resp.ok){
+      let rawMsg='';
+      try{const e=await resp.json();if(e&&e.error&&e.error.message)rawMsg=e.error.message;}catch(err){}
+      if(!retrying&&resp.status>=500)return ask(messages,true);
+      throw new Error(friendlyAiErrorMessage(resp.status,rawMsg));
+    }
+    const data=await resp.json();
+    return {text:(data.content||[]).filter(b=>b.type==='text').map(b=>b.text).join(''),stop:data.stop_reason};
+  };
+  let r=await ask([{role:'user',content:userPrompt}],!!_retrying);
+  let full=r.text;
+  for(let n=0;n<2&&r.stop==='max_tokens';n++){
+    r=await ask([
+      {role:'user',content:userPrompt},
+      {role:'assistant',content:full},
+      {role:'user',content:'上面这段在半句话的地方断了。请从断开的那个字直接接着写完，不要重复已经写过的内容，不要任何开场或说明。'}
+    ],false);
+    full+=r.text;
   }
-  if(!resp.ok){
-    let rawMsg='';
-    try{const e=await resp.json();if(e&&e.error&&e.error.message)rawMsg=e.error.message;}catch(err){}
-    if(!_retrying&&resp.status>=500)return callClaudeText(systemPrompt,userPrompt,true);
-    throw new Error(friendlyAiErrorMessage(resp.status,rawMsg));
-  }
-  const data=await resp.json();
-  return (data.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('').trim();
+  return full.trim();
 }
 function guanToggleDivinationMode(){
   guanDivinationMode = !guanDivinationMode;
